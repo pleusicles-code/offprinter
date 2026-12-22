@@ -9,6 +9,33 @@ import shutil
 ROOT = Path(__file__).resolve().parent.parent
 EXTENSIONS = {".jpg", ".jpeg", ".png", ".tif", ".tiff", ".webp"}
 
+def save_page(doc, page, destination, pymupdf):
+    # Only extract directly when the page consists of one untransformed,
+    # full-page JPEG with no other visible content.
+    images = page.get_image_info(xrefs=True)
+    if (page.rotation == 0 and len(images) == 1
+            and not page.get_text().strip() and not page.get_drawings()
+            and not page.first_annot and not page.first_widget):
+        info = images[0]
+        xref = info.get("xref", 0)
+        a, b, c, d, e, f = info["transform"]
+        rect = page.rect
+        bounds = pymupdf.Rect(info["bbox"])
+        if (xref and a > 0 and d > 0 and abs(b) < 0.001 and abs(c) < 0.001
+                and all(abs(x-y) < 0.01 for x,y in zip(bounds, rect))
+                and abs(a/d / (info["width"]/info["height"]) - 1) < 0.001
+                and page.get_bboxlog() == [("fill-image", tuple(info["bbox"]))]):
+            extracted = doc.extract_image(xref)
+            if (extracted and extracted["ext"] in ("jpeg", "jpg")
+                    and not extracted.get("smask")
+                    and extracted.get("colorspace") == 3):
+                destination.write_bytes(extracted["image"])
+                return "original JPEG"
+    page.get_pixmap(dpi=300, colorspace=pymupdf.csRGB, alpha=False).save(
+        destination, jpg_quality=95)
+    return "rendered JPEG"
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("box", type=int)
@@ -41,7 +68,7 @@ def main():
         parser.error("No single.pdf, double.pdf or triple.pdf found")
     total = sum(job[4] for job in jobs)
     print(f"Validated {len(jobs)} PDF(s): {total} pages, {sum(job[4] // job[3] for job in jobs)} offprints", flush=True)
-    print("Rendering at 300 DPI to temporary PNG files...", flush=True)
+    print("Extracting original JPEGs where safe; otherwise rendering at 300 DPI (JPEG quality 95)...", flush=True)
     started = time.monotonic()
     created = []
     directories = []
@@ -54,17 +81,15 @@ def main():
                     if len(doc) != count:
                         raise ValueError(f"Page count changed: {pdf}")
                     for i, page in enumerate(doc, 1):
-                        filename = f"{name}_{i:06d}.png"
+                        filename = f"{name}_{i:06d}.jpg"
                         intermediate = Path(tmp) / filename
-                        # Render the visible page, respecting rotation and cropping.
-                        # PNG avoids introducing further lossy compression.
-                        page.get_pixmap(dpi=300, colorspace=pymupdf.csRGB, alpha=False).save(intermediate)
+                        method = save_page(doc, page, intermediate, pymupdf)
                         staged.append((intermediate, folder / filename))
                         elapsed = time.monotonic() - started
                         done = len(staged)
                         eta = elapsed / done * (total - done)
-                        print(f"  Rendered {pdf.name} page {i}/{count} | total {done}/{total} ({done/total:.1%}) | {intermediate.stat().st_size/1048576:.1f} MiB | elapsed {elapsed:.1f}s | render ETA {eta:.1f}s", flush=True)
-            print(f"Rendering complete in {time.monotonic()-started:.1f}s. Copying {total} images...", flush=True)
+                        print(f"  {method}: {pdf.name} page {i}/{count} | total {done}/{total} ({done/total:.1%}) | {intermediate.stat().st_size/1048576:.1f} MiB | elapsed {elapsed:.1f}s | preparation ETA {eta:.1f}s", flush=True)
+            print(f"Image preparation complete in {time.monotonic()-started:.1f}s. Copying {total} images...", flush=True)
             copy_started = time.monotonic()
             for index, (intermediate, dest) in enumerate(staged, 1):
                 if not dest.parent.exists():
