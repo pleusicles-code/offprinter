@@ -149,7 +149,15 @@ def units(box):
             raise ValueError(f"{doubles}: odd number of photos ({len(images)})")
         pairs = [([images[i], images[i + 1]], images[i])
                  for i in range(0, len(images), 2)]
-    return singles + pairs
+    triples = box / "triple"
+    groups = []
+    if triples.is_dir():
+        images = photos(triples)
+        if len(images) % 3:
+            raise ValueError(f"{triples}: photo count not divisible by three ({len(images)})")
+        groups = [(images[i:i + 3], images[i])
+                  for i in range(0, len(images), 3)]
+    return singles + pairs + groups
 
 
 def model_json_path(photo, model):
@@ -472,7 +480,7 @@ def extract(client, model, reasoning, prompt, box, images):
 
 
 HEADERS = [
-    "Box", "Photograph 1", "Photograph 2", "Author", "Author_normalized", "Title",
+    "Box", "Photograph 1", "Photograph 2", "Photograph 3", "Author", "Author_normalized", "Title",
     "Publication", "Volume", "Issue", "Year",
     "Offprint year", "Pages", "Place", "Publisher",
     "DOI", "Contributors", "Reviewed work",
@@ -495,7 +503,7 @@ def export_xlsx(records, outfile, cost_records=None):
     summary = Counter()
     summary_stats = {}
     for path, item in records:
-        box = item.get("box") or (path.parent.parent.name if path.parent.name == "double" else path.parent.name)
+        box = item.get("box") or (path.parent.parent.name if path.parent.name in {"double", "triple"} else path.parent.name)
         images = item.get("images") or []
         work = item.get("reviewed_work") or {}
         if not isinstance(work, dict):
@@ -506,6 +514,7 @@ def export_xlsx(records, outfile, cost_records=None):
             item.get("author"), item.get("author_normalized"))
         row = [
             box, images[0] if images else None, images[1] if len(images) > 1 else None,
+            images[2] if len(images) > 2 else None,
             author, author_normalized, item.get("title"), item.get("publication"), item.get("volume"), item.get("issue"),
             item.get("year"), item.get("offprint_year"), normalize_pages(item.get("pages")),
             item.get("publication_place"), item.get("publisher"), item.get("doi"),
@@ -521,15 +530,16 @@ def export_xlsx(records, outfile, cost_records=None):
         sh.append(row)
         current = sh.max_row
         for column, relative_path in ((2, images[0] if images else None),
-                                       (3, images[1] if len(images) > 1 else None)):
+                                       (3, images[1] if len(images) > 1 else None),
+                                       (4, images[2] if len(images) > 2 else None)):
             if relative_path:
                 cell = sh.cell(current, column)
                 cell.hyperlink = (ROOT / box / relative_path).resolve().as_uri()
                 cell.style = "Hyperlink"
         summary[box] += 1
-        v = summary_stats.setdefault(box, {"single": 0, "double": 0, "review": 0, "handwriting": 0,
+        v = summary_stats.setdefault(box, {"single": 0, "double": 0, "triple": 0, "review": 0, "handwriting": 0,
                                             "missing_date": 0, "cost": 0.0, "priced": 0})
-        v["double" if len(images) == 2 else "single"] += 1
+        v[{2: "double", 3: "triple"}.get(len(images), "single")] += 1
         v["review"] += bool(item.get("needs_review"))
         v["handwriting"] += (item.get("handwriting") == "Yes")
         v["missing_date"] += not bool(item.get("year") or item.get("offprint_year"))
@@ -548,31 +558,31 @@ def export_xlsx(records, outfile, cost_records=None):
     for i, name in enumerate(HEADERS, 1):
         sh.column_dimensions[get_column_letter(i)].width = (
             44 if name in {"Title", "Publication", "Handwriting text", "Review reason"}
-            else 28 if name in {"Photograph 1", "Photograph 2"}
+            else 28 if name in {"Photograph 1", "Photograph 2", "Photograph 3"}
             else 13 if name == "Box" else 20
         )
 
     expense = Counter()
     expense_n = Counter()
     for path, item in (cost_records if cost_records is not None else records):
-        box_name = item.get("box") or (path.parent.parent.name if path.parent.name == "double" else path.parent.name)
+        box_name = item.get("box") or (path.parent.parent.name if path.parent.name in {"double", "triple"} else path.parent.name)
         amount = estimate_cost(item)
         if amount is not None:
             expense[box_name] += amount
             expense_n[box_name] += 1
 
     stats = wb.create_sheet("Summary")
-    cols = ["Box", "Records", "Single", "Double", "Needs review", "Handwriting yes",
+    cols = ["Box", "Records", "Single", "Double", "Triple", "Needs review", "Handwriting yes",
             "Missing date", "Selected cost HUF", "Selected priced", "All passes cost HUF", "All passes priced"]
     stats.append(cols)
-    total = {k: 0 for k in ("single", "double", "review", "handwriting", "missing_date", "cost", "priced")}
+    total = {k: 0 for k in ("single", "double", "triple", "review", "handwriting", "missing_date", "cost", "priced")}
     for box, count in sorted(summary.items()):
         v = summary_stats[box]
-        stats.append([box, count, v["single"], v["double"], v["review"],
+        stats.append([box, count, v["single"], v["double"], v["triple"], v["review"],
                       v["handwriting"], v["missing_date"], round(v["cost"], 1), v["priced"], round(expense[box], 1), expense_n[box]])
         for k in total:
             total[k] += v[k]
-    stats.append(["TOTAL", len(records), total["single"], total["double"],
+    stats.append(["TOTAL", len(records), total["single"], total["double"], total["triple"],
                   total["review"], total["handwriting"], total["missing_date"],
                   round(total["cost"], 1), total["priced"], round(sum(expense.values()), 1), sum(expense_n.values())])
     for cell in stats[1]:
@@ -585,7 +595,7 @@ def export_xlsx(records, outfile, cost_records=None):
         for row in sheet.iter_rows(min_row=2):
             for cell in row:
                 cell.border = Border(bottom=Side(style="hair", color="CDD5DD"))
-    for col in (8, 10):
+    for col in (9, 11):
         for row in stats.iter_rows(min_row=2, min_col=col, max_col=col):
             row[0].number_format = '#,##0.0 "Ft"'
     for row in sh.iter_rows(min_row=2, min_col=len(HEADERS), max_col=len(HEADERS)):
