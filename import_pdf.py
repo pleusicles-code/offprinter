@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Import single.pdf, double.pdf and triple.pdf from a box using PyMuPDF."""
 import argparse
-import re
+import time
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import shutil
@@ -39,6 +39,10 @@ def main():
         jobs.append((pdf, folder, name, size, count))
     if not jobs:
         parser.error("No single.pdf, double.pdf or triple.pdf found")
+    total = sum(job[4] for job in jobs)
+    print(f"Validated {len(jobs)} PDF(s): {total} pages, {sum(job[4] // job[3] for job in jobs)} offprints", flush=True)
+    print("Rendering at 300 DPI to temporary PNG files...", flush=True)
+    started = time.monotonic()
     created = []
     directories = []
     try:
@@ -56,7 +60,13 @@ def main():
                         # PNG avoids introducing further lossy compression.
                         page.get_pixmap(dpi=300, colorspace=pymupdf.csRGB, alpha=False).save(intermediate)
                         staged.append((intermediate, folder / filename))
-            for intermediate, dest in staged:
+                        elapsed = time.monotonic() - started
+                        done = len(staged)
+                        eta = elapsed / done * (total - done)
+                        print(f"  Rendered {pdf.name} page {i}/{count} | total {done}/{total} ({done/total:.1%}) | {intermediate.stat().st_size/1048576:.1f} MiB | elapsed {elapsed:.1f}s | render ETA {eta:.1f}s", flush=True)
+            print(f"Rendering complete in {time.monotonic()-started:.1f}s. Copying {total} images...", flush=True)
+            copy_started = time.monotonic()
+            for index, (intermediate, dest) in enumerate(staged, 1):
                 if not dest.parent.exists():
                     dest.parent.mkdir()
                     directories.append(dest.parent)
@@ -64,13 +74,17 @@ def main():
                     created.append(dest)
                     with intermediate.open("rb") as src:
                         shutil.copyfileobj(src, out)
+                elapsed = time.monotonic() - copy_started
+                eta = elapsed / index * (total - index)
+                print(f"  Copied {index}/{total} ({index/total:.1%}): {dest.relative_to(box)} | elapsed {elapsed:.1f}s | copy ETA {eta:.1f}s", flush=True)
     except BaseException:
+        print("Import interrupted or failed; rolling back created files...", flush=True)
         for path in reversed(created):
             path.unlink()
         for folder in reversed(directories):
             folder.rmdir()
         raise
-    print(f"Imported {len(created)} photographs. Original PDFs retained.")
+    print(f"Imported {len(created)} photographs in {time.monotonic()-started:.1f}s. Original PDFs retained.", flush=True)
 
 if __name__ == "__main__":
     main()
