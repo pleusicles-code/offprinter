@@ -68,7 +68,7 @@ def main():
     rows, plans = [], []
     for box in boxes:
         processed = any(box.rglob("*.json"))
-        for folder in (box, box/"double"):
+        for folder in (box, box/"double", box/"triple"):
             if not folder.is_dir():
                 continue
             photos = sorted((p for p in folder.iterdir() if p.is_file() and p.suffix.lower() in EXTENSIONS), key=natural)
@@ -79,21 +79,24 @@ def main():
                 blocked.append("existing JSON in box")
             if any(dt is None for p,dt,s in entries):
                 blocked.append("missing capture time in folder")
-            if folder.name == "double" and len(entries)%2:
-                blocked.append("odd double-photo count")
+            group_size = {"double": 2, "triple": 3}.get(folder.name, 1)
+            if len(entries) % group_size:
+                blocked.append(f"photo count not divisible by {group_size}")
             warnings = {}
-            if folder.name == "double":
-                for i in range(0,len(entries)-1,2):
+            if group_size > 1:
+                for i in range(len(entries)-1):
+                    if (i+1) % group_size == 0:
+                        continue
                     a,b = entries[i:i+2]
                     if a[1] and b[1]:
                         gap = (b[1]-a[1]).total_seconds()
                         if gap == 0 or gap > args.pair_gap:
                             for e in (a,b):
                                 warnings[e[0]] = f"ambiguous pair gap: {gap:g}s"
-                            blocked.append("ambiguous double pair")
+                            blocked.append("ambiguous multi-photo group")
                 for a,b in zip(entries,entries[1:]):
                     if a[1] is not None and a[1] == b[1]:
-                        blocked.append("tied double timestamps")
+                        blocked.append("tied multi-photo timestamps")
             targets = []
             for i,(p,dt,source) in enumerate(entries,1):
                 target = p.with_name(dt.strftime("%Y%m%d_%H%M%S")+f"_{i:04d}"+p.suffix.lower()) if dt else p
