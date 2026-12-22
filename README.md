@@ -29,7 +29,7 @@ Do not commit the key or share it. It is outside the Git repository, so it canno
     ../Box002/
         ...
 
-The script and prompt.txt stay inside the offprinter repository; the API key, Box folders and exported Excel workbooks live one directory above it. Each photograph directly in a box is one offprint. Photographs in double/ are sorted by natural numeric filename order and interpreted in consecutive pairs. An odd number of photographs causes an error.
+The script and prompt.txt stay inside the offprinter repository; the API key, Box folders and exported Excel workbooks live one directory above it. Each photograph directly in a box is one offprint. Photographs in double/ are sorted by natural numeric filename order and interpreted in consecutive pairs. An odd number of photographs causes an error. Photographs in triple/ are sorted the same way and interpreted in consecutive groups of three; a count not divisible by three causes an error.
 
 ## Commands
 
@@ -53,7 +53,7 @@ For EXIF orientation 3, the project-specific rule is to rotate pixels 270 degree
 
 ## Results
 
-One validated JSON is stored next to each offprint's first image. When forcing reprocessing, old JSON is backed up as .json.bak, replacing any earlier backup. Existing JSON is skipped by default. API calls send one or two images together for a single offprint.
+One validated JSON is stored next to each offprint's first image. When forcing reprocessing, old JSON is backed up as .json.bak, replacing any earlier backup. Existing JSON is skipped by default. API calls send one, two or three images together for a single offprint.
 
 Only two publication-year fields are used: year is the default year for all publication types; offprint_year is used solely when the original publication year of an offprint cannot be determined and a separate offprint date is visible. Excel keeps these as two distinct columns. Existing JSON files are not automatically rewritten. needs_review refers exclusively to bibliographic identification, never handwritten notes.
 
@@ -71,7 +71,7 @@ Publication type is no longer extracted. Printed author names remain in `author`
 
 The script clears `pages` unless the model returns an explicit page range with two endpoints. This rule also applies when exporting older JSON files to Excel, without changing those JSON files.
 
-The Summary worksheet includes single/double-photo counts, review counts, handwriting counts, missing-date counts, and estimated HUF costs for each box and for the collection. Costs of older GPT-5.4 mini records can be recomputed from saved input/output tokens during Excel export.
+The Summary worksheet includes single/double/triple-photo counts, review counts, handwriting counts, missing-date counts, and estimated HUF costs for each box and for the collection. Costs of older GPT-5.4 mini records can be recomputed from saved input/output tokens during Excel export.
 
 To populate author_normalized in existing JSON files, reprocess with `--force`; regenerating XLSX alone cannot infer missing author normalization from old records.
 
@@ -149,7 +149,7 @@ The Gemini pathway has been implemented against the public SDK documentation but
 
 ## Model-specific JSON filenames (independent recognition passes)
 
-Each new extraction is saved beside the first image as `PHOTO_STEM.MODEL_ID.json`, e.g. `20261012_121451.gpt-5.4-mini.json` and `20261012_121451.gemini-3.8-flash.json`. For two-photo offprints, both model-specific files are beside the first image in the `double/` directory.
+Each new extraction is saved beside the first image as `PHOTO_STEM.MODEL_ID.json`, e.g. `20261012_121451.gpt-5.4-mini.json` and `20261012_121451.gemini-3.8-flash.json`. For multi-photo offprints, model-specific files are beside the first image in the `double/` or `triple/` directory.
 
 Existing unsuffixed files (`PHOTO_STEM.json`) are **preserved as legacy records**, never implicitly renamed or overwritten. Running another model creates an independent JSON. Ordinary skip and selective reprocessing options (`--force`, `--force-flagged`, `--force-below`) act **only on the selected model's file**; `--force` backs up that model's previous JSON as `.json.bak`. If no file exists for the selected model, its extraction runs normally even if other model or legacy records exist.
 
