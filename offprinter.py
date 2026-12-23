@@ -491,6 +491,20 @@ HEADERS = [
 ]
 
 
+# XML 1.0 excludes these characters, but JSON can represent them as escapes.
+INVALID_XLSX_CHARS = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe\uffff]")
+
+
+def xlsx_value(value, path, column):
+    if not isinstance(value, str):
+        return value
+    clean = INVALID_XLSX_CHARS.sub("", value)
+    if clean != value:
+        codes = ", ".join(f"U+{ord(c):04X}" for c in sorted(set(INVALID_XLSX_CHARS.findall(value))))
+        print(f"WARNING: {path} [{column}]: omitted {codes} from XLSX only", file=sys.stderr)
+    return clean
+
+
 def export_xlsx(records, outfile, cost_records=None):
     from openpyxl import Workbook
     from openpyxl.styles import Font, PatternFill, Alignment, Border, Side
@@ -527,7 +541,7 @@ def export_xlsx(records, outfile, cost_records=None):
             item.get("review_reason"), usage.get("model"), usage.get("processed_at"),
             estimate_cost(item),
         ]
-        sh.append(row)
+        sh.append([xlsx_value(value, path, column) for column, value in zip(HEADERS, row, strict=True)])
         current = sh.max_row
         for column, relative_path in ((2, images[0] if images else None),
                                        (3, images[1] if len(images) > 1 else None),
@@ -578,7 +592,7 @@ def export_xlsx(records, outfile, cost_records=None):
     total = {k: 0 for k in ("single", "double", "triple", "review", "handwriting", "missing_date", "cost", "priced")}
     for box, count in sorted(summary.items()):
         v = summary_stats[box]
-        stats.append([box, count, v["single"], v["double"], v["triple"], v["review"],
+        stats.append([INVALID_XLSX_CHARS.sub("", box), count, v["single"], v["double"], v["triple"], v["review"],
                       v["handwriting"], v["missing_date"], round(v["cost"], 1), v["priced"], round(expense[box], 1), expense_n[box]])
         for k in total:
             total[k] += v[k]
