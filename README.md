@@ -38,6 +38,8 @@ The script and prompt.txt stay inside the offprinter repository; the API key, Bo
     python offprinter.py -b 1-5            # boxes 1 through 5
     python offprinter.py -b 1 -o fix       # image correction only
     python offprinter.py -b 1 -o json      # AI extraction
+    python offprinter.py -b 1 -o json --max-size 3000  # cap the longer edge at 3000 px
+    python offprinter.py -b 1 -o json --max-size 0     # upload at original dimensions
     python offprinter.py -o xls            # XLSX from existing JSON, no API
     python offprinter.py -b 1 --limit 3    # test first 3 offprints
     python offprinter.py --dry-run         # preview selection/pairing
@@ -45,7 +47,15 @@ The script and prompt.txt stay inside the offprinter repository; the API key, Bo
     python offprinter.py -m gpt-5.4        # alternative model
     python offprinter.py -b 1 --reasoning low  # test low reasoning effort
 
-Operations always run in the order fix → json → xls, with defaults fix,json,xls, gpt-5.4-mini and reasoning effort none. Use --reasoning none|low|medium|high|xhigh to choose the effort level. The selected value is recorded as processing.reasoning in each newly generated JSON.
+Operations always run in the order fix → json → xls, with all three enabled by default. The default model is `gemini-3.8-flash`, which uses low reasoning when no effort is specified. Use --reasoning none|low|medium|high|xhigh to choose the effort level. The selected value is recorded as processing.reasoning in each newly generated JSON.
+
+## Upload size
+
+For Gemini and OpenAI, `--max-size` limits the longer edge of each uploaded photo to **2400 pixels** by default. A 3000 × 4000 photo becomes 1800 × 2400. OFFPRINTER resizes each oversized photo in memory with Lanczos resampling and encodes the result as JPEG at quality 90. The same limit applies to every photo in a pair or triple.
+
+Use `--max-size 0` to disable resizing. JPEG, PNG and WebP files within the limit pass through unchanged. TIFF files still require JPEG conversion. Resizing never writes to the original photo. The separate `fix` operation described below can still rotate a file in place.
+
+New records store the limit in `processing.max_size`. Changing it leaves existing JSON records alone unless you request reprocessing.
 
 ## Rotation
 
@@ -135,7 +145,7 @@ When GPT-6.1 Sol or GPT-6 Astra is selected with the default `--reasoning none`,
 
 ## Google Gemini 3.8 Flash (alternative provider)
 
-Gemini 3.8 Flash is available with `--model gemini-3.8-flash` or from the interactive `--model` menu. The default remains `gpt-5.4-mini`. Gemini uses the same `prompt.txt`, photographs, Pydantic `Metadata` schema, JSON postprocessing (including name corrections, review flags, confidence scoring, and backups), and XLSX exporter.
+Gemini 3.8 Flash is available with `--model gemini-3.8-flash` or from the interactive `--model` menu. It is the default model. Gemini uses the same `prompt.txt`, photographs, Pydantic `Metadata` schema, JSON postprocessing (including name corrections, review flags, confidence scoring, and backups), and XLSX exporter.
 
 Install the added SDK dependency with `pip install -r requirements.txt`. Obtain a **Gemini API key** from Google AI Studio and save it in a new local file `../.gemini_api_key` (alongside `../.openai_api_key`), with no quotes or extra characters. Run `chmod 600 ../.gemini_api_key`. The key is read only for Gemini; OpenAI models continue using `../.openai_api_key`.
 
