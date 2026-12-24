@@ -4,6 +4,7 @@ import argparse
 import base64
 from collections import Counter
 from datetime import datetime, timezone
+from io import BytesIO
 import json
 import math
 import os
@@ -12,7 +13,7 @@ import re
 import sys
 import time
 
-from PIL import Image
+from PIL import Image, ImageOps
 from openai import OpenAI
 from pydantic import BaseModel
 
@@ -20,6 +21,7 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 ROOT = SCRIPT_DIR.parent
 EXTENSIONS = {".jpg", ".jpeg", ".png", ".tif", ".tiff", ".webp"}
 DEFAULT_MODEL = "gemini-3.8-flash"
+DEFAULT_MAX_SIZE = 2400
 LEGACY_DEFAULT_MODEL = "gpt-5.4-mini"
 HUF_PER_USD = 330.0
 # Standard API token prices (USD / 1M tokens), fixed as of 2026-10-13.
@@ -220,20 +222,36 @@ def fix_rotation(path):
         return True
 
 
-def image_content(path):
+def upload_image(path, max_size):
+    """Return MIME type and upload bytes without writing to the source file."""
     types = {".jpg": "image/jpeg", ".jpeg": "image/jpeg",
              ".png": "image/png", ".webp": "image/webp"}
-    # Normalize TIFF in memory, since TIFF is not an API image input format.
-    if path.suffix.lower() not in types:
-        from io import BytesIO
-        with Image.open(path) as im:
-            buf = BytesIO()
-            im.convert("RGB").save(buf, format="JPEG", quality=90)
-            data = buf.getvalue()
-        mime = "image/jpeg"
-    else:
-        mime = types[path.suffix.lower()]
-        data = path.read_bytes()
+    mime = types.get(path.suffix.lower())
+    if mime and not max_size:
+        return mime, path.read_bytes()
+
+    with Image.open(path) as im:
+        resize = max_size and max(im.size) > max_size
+        if mime and not resize:
+            return mime, path.read_bytes()
+
+        # TIFF always needs conversion. Apply EXIF before discarding metadata.
+        ImageOps.exif_transpose(im, in_place=True)
+        if im.has_transparency_data:
+            rgba = im.convert("RGBA")
+            image = Image.new("RGB", im.size, "white")
+            image.paste(rgba, mask=rgba.getchannel("A"))
+        else:
+            image = im if im.mode == "RGB" else im.convert("RGB")
+        if resize:
+            image.thumbnail((max_size, max_size), Image.Resampling.LANCZOS)
+        buf = BytesIO()
+        image.save(buf, format="JPEG", quality=90)
+        return "image/jpeg", buf.getvalue()
+
+
+def image_content(path, max_size=DEFAULT_MAX_SIZE):
+    mime, data = upload_image(path, max_size)
     return {"type": "input_image",
             "image_url": f"data:{mime};base64,{base64.b64encode(data).decode('ascii')}",
             "detail": "high"}
@@ -354,13 +372,10 @@ def normalize_author_fields(author, normalized):
 
 
 
-def gemini_image_part(path):
-    """Use the existing image conversion, including TIFF to JPEG."""
+def gemini_image_part(path, max_size=DEFAULT_MAX_SIZE):
     from google.genai import types
-    image = image_content(path)
-    mime, encoded = image["image_url"].split(";base64,", 1)
-    return types.Part.from_bytes(
-        data=base64.b64decode(encoded), mime_type=mime.removeprefix("data:"))
+    mime, data = upload_image(path, max_size)
+    return types.Part.from_bytes(data=data, mime_type=mime)
 
 
 def resolve_gemini_model(client, model):
@@ -381,11 +396,11 @@ def resolve_gemini_model(client, model):
     return found[0]
 
 
-def call_gemini(client, model, reasoning, prompt, images):
+def call_gemini(client, model, reasoning, prompt, images, max_size=DEFAULT_MAX_SIZE):
     from google.genai import types
     result = client.models.generate_content(
         model=resolve_gemini_model(client, model),
-        contents=[prompt] + [gemini_image_part(p) for p in images],
+        contents=[prompt] + [gemini_image_part(p, max_size) for p in images],
         config=types.GenerateContentConfig(
             response_mime_type="application/json",
             response_schema=Metadata,
@@ -405,13 +420,13 @@ def call_gemini(client, model, reasoning, prompt, images):
     return parsed, input_tokens, output_tokens, cached_tokens
 
 
-def extract(client, model, reasoning, prompt, box, images):
+def extract(client, model, reasoning, prompt, box, images, max_size=DEFAULT_MAX_SIZE):
     if model in GEMINI_MODELS:
         parsed, input_tokens, output_tokens, cached_tokens = call_gemini(
-            client, model, reasoning, prompt, images)
+            client, model, reasoning, prompt, images, max_size)
     else:
         content = [{"type": "input_text", "text": prompt}]
-        content.extend(image_content(p) for p in images)
+        content.extend(image_content(p, max_size) for p in images)
         response = client.responses.parse(
             model=model,
             reasoning={"effort": reasoning},
@@ -469,6 +484,7 @@ def extract(client, model, reasoning, prompt, box, images):
     data["processing"] = {
         "model": model,
         "reasoning": reasoning,
+        "max_size": max_size,
         "processed_at": datetime.now(timezone.utc).isoformat(),
         "input_tokens": input_tokens,
         "output_tokens": output_tokens,
@@ -669,7 +685,7 @@ def main():
     force_group.add_argument("--force-flagged", action="store_true",
                              help="reprocess and back up JSON with processing.flagged=true")
     force_group.add_argument("--force-below", metavar="SCORE_OR_PERCENT",
-                             help="reprocess below score 1-10 or lowest percentage e.g. 20%")
+                             help="reprocess below score 1-10 or lowest percentage e.g. 20%%")
     ap.add_argument("-m", "--model", nargs="?", const="__MENU__", default=DEFAULT_MODEL,
                     help="API model ID; omit value to choose interactively")
     ap.add_argument("--below-model", choices=tuple(MODEL_PRICING),
@@ -677,6 +693,8 @@ def main():
     ap.add_argument("--reasoning", choices=("none", "low", "medium", "high", "xhigh"), default="none",
                     help="model reasoning effort (default: none)")
     ap.add_argument("--limit", type=int, help="maximum offprints to process (testing)")
+    ap.add_argument("--max-size", type=int, default=DEFAULT_MAX_SIZE, metavar="PIXELS",
+                    help="longest upload edge in pixels (default: %(default)s, 0 disables resizing)")
     ap.add_argument("--dry-run", action="store_true")
     args = ap.parse_args()
     operations = {x.strip().lower() for x in args.operation.split(",")}
@@ -684,6 +702,8 @@ def main():
         ap.error("operations must be fix,json,xls in any combination")
     if args.limit is not None and args.limit < 1:
         ap.error("--limit must be positive")
+    if args.max_size < 0:
+        ap.error("--max-size must be zero or positive")
     percentile = None
     if args.force_below is not None:
         raw = args.force_below.strip()
@@ -787,7 +807,8 @@ def main():
                     print(f"  skipped: {reason}")
                     continue
                 print(f"  {action}: {reason}")
-                result = extract(client, args.model, args.reasoning, prompt, box, images)
+                result = extract(client, args.model, args.reasoning, prompt, box, images,
+                                 max_size=args.max_size)
                 write_json_atomic(dest, result, backup=dest.exists())
                 print(f"  {result.get('author') or '?'} — {result.get('title') or '?'}")
             except Exception as exc:
