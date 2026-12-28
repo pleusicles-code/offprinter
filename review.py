@@ -34,7 +34,12 @@ except ImportError as exc:
 DEFAULT_MODEL = "gemini-3.8-flash"
 LEGACY_MODEL = "gpt-5.4-mini"
 GROUPS = ("Both missing", "Author missing", "Title missing", "Complete")
-FIELDS = ("author", "title", "author_normalized")
+FIELDS = {
+    "author": "Author",
+    "title": "Title",
+    "publication": "Publication",
+    "author_normalized": "Normalized author  ·  optional",
+}
 FOLDERS = ("", "double", "triple")
 
 
@@ -283,7 +288,7 @@ class Gallery(QWidget):
 
 def context(data):
     parts = []
-    for key in ("publication", "year", "offprint_year", "reviewed_work", "contributors",
+    for key in ("year", "offprint_year", "reviewed_work", "contributors",
                 "volume", "issue", "pages", "publication_place", "publisher", "doi",
                 "review_reason", "handwriting_text"):
         value = data.get(key)
@@ -385,11 +390,14 @@ class Reviewer(QMainWindow):
             caption = label()
             self.labels[key] = caption
             right.addWidget(caption)
-            if key == "title":
+            if key in ("title", "publication"):
                 field = QPlainTextEdit()
                 field.setTabChangesFocus(True)
-                field.setMinimumHeight(78)
-                field.setMaximumHeight(155)
+                if key == "publication":
+                    field.setFixedHeight(3 * field.fontMetrics().lineSpacing() + 24)
+                else:
+                    field.setMinimumHeight(78)
+                    field.setMaximumHeight(155)
             else:
                 field = QLineEdit()
             self.fields[key] = field
@@ -499,7 +507,7 @@ class Reviewer(QMainWindow):
         self.gallery.show_images(record.box, self.data.get("images"))
         for key, field in self.fields.items():
             value = self.data.get(key) or ""
-            if key == "title":
+            if isinstance(field, QPlainTextEdit):
                 field.setPlainText(value)
             else:
                 field.setText(value)
@@ -518,8 +526,8 @@ class Reviewer(QMainWindow):
         self.update_counts()
         self.jump.setItemText(self.index, f"{self.index+1}   {record.box.name}  ·  {GROUPS[record.category]}")
         self.heading.setText(f"{record.box.name}   /   {self.index+1} of {len(self.records)}")
-        for key, title in zip(FIELDS, ("Author", "Title", "Normalized author  ·  optional")):
-            absent = key != "author_normalized" and missing(self.data.get(key))
+        for key, title in FIELDS.items():
+            absent = key in ("author", "title") and missing(self.data.get(key))
             caption = self.labels[key]
             caption.setText(title + ("   ·   missing" if absent else ""))
             caption.setObjectName("missing" if absent else "field")
@@ -529,7 +537,7 @@ class Reviewer(QMainWindow):
         self.baseline = self.values()
 
     def values(self):
-        return {key: (field.toPlainText() if key == "title" else field.text()).strip()
+        return {key: (field.toPlainText() if isinstance(field, QPlainTextEdit) else field.text()).strip()
                 for key, field in self.fields.items()}
 
     def save(self):
