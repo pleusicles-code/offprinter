@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""Review missing OFFPRINTER authors and titles locally. No API or XLSX access.
+"""Review missing OFFPRINTER authors, titles or publications locally. No API or XLSX access.
 
     python -m pip install PySide6-Essentials
     python review.py
+    python review.py --missing-publication
     python review.py --root /data/Offprinter --box 1-3
     python review.py --model gpt-5.4-mini --count
 
@@ -33,7 +34,9 @@ except ImportError as exc:
 
 DEFAULT_MODEL = "gemini-3.8-flash"
 LEGACY_MODEL = "gpt-5.4-mini"
-GROUPS = ("Both missing", "Author missing", "Title missing", "Complete")
+GROUPS = ("Both missing", "Author missing", "Title missing", "Complete", "Publication missing")
+COMPLETE = 3
+PUBLICATION_MISSING = 4
 FIELDS = {
     "author": "Author",
     "title": "Title",
@@ -47,7 +50,9 @@ def missing(value):
     return not (value or "").strip()
 
 
-def group(data):
+def group(data, missing_publication=False):
+    if missing_publication:
+        return PUBLICATION_MISSING if missing(data.get("publication")) else COMPLETE
     return (2 if not missing(data.get("author")) else 0) + (
         1 if not missing(data.get("title")) else 0)
 
@@ -74,7 +79,7 @@ def natural(path):
             for s in re.split(r"(\d+)", path.name)]
 
 
-def scan(root, selection, model):
+def scan(root, selection, model, missing_publication=False):
     """Match OFFPRINTER model suffixes. Use unsuffixed mini only as a fallback."""
     boxes = sorted((p for p in root.iterdir()
                     if p.is_dir() and re.fullmatch(r"Box\d{3}", p.name, re.I)),
@@ -115,8 +120,8 @@ def scan(root, selection, model):
                     if path.is_symlink():
                         raise ValueError("Refusing to edit a symbolic link")
                     total += 1
-                    record.category = group(data)
-                    if record.category < 3:
+                    record.category = group(data, missing_publication)
+                    if record.category != COMPLETE:
                         records.append(record)
                 except (OSError, ValueError, AttributeError) as exc:
                     problems.append(f"{path}: {exc}")
@@ -330,6 +335,7 @@ class Reviewer(QMainWindow):
     def __init__(self, args):
         super().__init__()
         self.args = args
+        self.missing_publication = getattr(args, "missing_publication", False)
         self.records = []
         self.current = None
         self.original = None
@@ -351,7 +357,12 @@ class Reviewer(QMainWindow):
         header.setSpacing(10)
         header.addWidget(label("OFFPRINTER", "brand"))
         self.progress = label()
-        header.addSpacing(15)
+        self.queue = QComboBox()
+        self.queue.addItems(["Missing author or title", "Missing publication"])
+        self.queue.setCurrentIndex(int(self.missing_publication))
+        self.queue.setToolTip("Choose which records to review")
+        self.queue.activated.connect(self.switch_queue)
+        header.addWidget(self.queue)
         header.addWidget(self.progress)
         header.addStretch()
         self.jump = QComboBox()
@@ -440,16 +451,27 @@ class Reviewer(QMainWindow):
         self.setStyleSheet(STYLE)
         self.rescan()
 
-    def rescan(self):
+    def switch_queue(self, index):
+        requested = bool(index)
+        if requested != self.missing_publication:
+            self.rescan(missing_publication=requested)
+            # Keep the original selection if the user cancelled or the scan failed.
+            self.queue.setCurrentIndex(int(self.missing_publication))
+
+    def rescan(self, *, missing_publication=None):
         if not self.confirm_leave():
             return
+        if missing_publication is None:
+            missing_publication = self.missing_publication
         try:
-            records, total, problems = scan(self.args.root, self.args.box, self.args.model)
+            records, total, problems = scan(self.args.root, self.args.box, self.args.model,
+                                            missing_publication)
         except (ValueError, OSError) as exc:
             QMessageBox.warning(self, "Scan failed", str(exc))
             if not self.records:
                 self.show_message(str(exc))
             return
+        self.missing_publication = missing_publication
         self.records, self.total = records, total
         self.counts = Counter(r.category for r in records)
         self.jump.clear()
@@ -473,9 +495,11 @@ class Reviewer(QMainWindow):
         self.back.setEnabled(self.index > 0)
 
     def update_counts(self):
-        self.progress.setText(f"Both  {self.counts[0]}     Author  {self.counts[1]}     "
-                              f"Title  {self.counts[2]}     ·     "
-                              f"{len(self.records)-self.counts[3]} remaining")
+        summary = f"{len(self.records) - self.counts[COMPLETE]} remaining"
+        if not self.missing_publication:
+            summary = (f"Both {self.counts[0]}   Author {self.counts[1]}   "
+                       f"Title {self.counts[2]}   ·   {summary}")
+        self.progress.setText(summary)
         self.progress.setToolTip("Remaining records by missing field")
 
     def load(self, index):
@@ -485,11 +509,13 @@ class Reviewer(QMainWindow):
         self.update_counts()
         self.status.setText(f"{self.total} records  ·  {self.args.model}")
         if index == len(self.records):
-            remaining = len(self.records) - self.counts[3]
+            remaining = len(self.records) - self.counts[COMPLETE]
             if not self.total:
                 text = f"No {self.args.model} records found under {self.args.root}."
             elif remaining:
                 text = f"End of queue\n\nRescan to revisit {remaining} incomplete records."
+            elif self.missing_publication:
+                text = "No missing publications in the records read."
             else:
                 text = "No missing authors or titles in the records read."
             self.show_message(text)
@@ -516,18 +542,20 @@ class Reviewer(QMainWindow):
         self.skip.setEnabled(True)
         self.save_btn.setEnabled(True)
         self.next_btn.setEnabled(True)
-        self.fields["author" if missing(self.data.get("author")) else "title"].setFocus()
+        focus = "author" if missing(self.data.get("author")) else "title"
+        self.fields["publication" if self.missing_publication else focus].setFocus()
 
     def refresh(self):
         record = self.current
         self.counts[record.category] -= 1
-        record.category = group(self.data)
+        record.category = group(self.data, self.missing_publication)
         self.counts[record.category] += 1
         self.update_counts()
         self.jump.setItemText(self.index, f"{self.index+1}   {record.box.name}  ·  {GROUPS[record.category]}")
         self.heading.setText(f"{record.box.name}   /   {self.index+1} of {len(self.records)}")
         for key, title in FIELDS.items():
-            absent = key in ("author", "title") and missing(self.data.get(key))
+            tracked = key == "publication" if self.missing_publication else key in ("author", "title")
+            absent = tracked and missing(self.data.get(key))
             caption = self.labels[key]
             caption.setText(title + ("   ·   missing" if absent else ""))
             caption.setObjectName("missing" if absent else "field")
@@ -597,7 +625,9 @@ class Reviewer(QMainWindow):
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Review OFFPRINTER JSON with missing authors or titles.")
+    parser = argparse.ArgumentParser(description="Review OFFPRINTER JSON with missing authors, titles or publications.")
+    parser.add_argument("--missing-publication", action="store_true",
+                        help="Select blank publications regardless of author and title")
     parser.add_argument("--root", type=Path, default=Path(__file__).resolve().parent.parent,
                         help="Directory containing Box001 etc. (default: parent of repository)")
     parser.add_argument("-b", "--box", help="One box or inclusive range, e.g. 1-3")
@@ -607,14 +637,14 @@ def main():
     args.root = args.root.expanduser().resolve()
     if args.count:
         try:
-            records, total, problems = scan(args.root, args.box, args.model)
+            records, total, problems = scan(args.root, args.box, args.model, args.missing_publication)
         except (OSError, ValueError) as exc:
             parser.error(str(exc))
         for error in problems:
             print(error, file=sys.stderr)
         counts = Counter(r.category for r in records)
         print(f"{total} records, {len(records)} incomplete")
-        for i in range(3):
+        for i in ([PUBLICATION_MISSING] if args.missing_publication else range(3)):
             print(f"{GROUPS[i]}: {counts[i]}")
         return int(bool(problems) or total == 0)
     app = QApplication(sys.argv[:1])
